@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+vydani/
+nastroje/
+*.log
+*.mp3
+*.wav
+.stazene_hudba.txt
