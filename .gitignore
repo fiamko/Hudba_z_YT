@@ -9,3 +9,6 @@ nastroje/
 *.mp3
 *.wav
 .stazene_hudba.txt
+
+hudba_pamet*.json
+hudba_pamet.tmp

@@ -347,7 +347,22 @@ def nacti_prubeh(zdroj, uloha, wav_poslech=None):
                 vrcholy.extend((min(vzorky), max(vzorky)))
     return delka, vrcholy  # Jedna dvojice minimum/maximum na 20 ms.
 
-def uloz_vyrez(zdroj, od, do, cil, uloha, vyloucene=()):
+def filtr_hlasitosti(prechody, zacatek, konec):
+    """Levý klik má zisk 1, pravý 0; časy zůstávají v původní nahrávce."""
+    vyrazy = []
+    for plna, nula in prechody:
+        if plna == nula:
+            raise ValueError('Přechod hlasitosti musí mít nenulovou délku.')
+        od, do = sorted((plna, nula))
+        if od < konec and do > zacatek:
+            # Výpočet po jednotlivých vzorcích funguje i při střihu uprostřed
+            # přechodu a před vynecháním části nahrávky. Mimo úsek je zisk 1.
+            cas = f'(t+{zacatek:.6f})'
+            vyrazy.append(f'if(between({cas},{od:.6f},{do:.6f}),({nula:.6f}-{cas})/({nula-plna:.6f}),1)')
+    return "aeval='val(ch)*" + '*'.join(vyrazy) + "':c=same" if vyrazy else 'anull'
+
+
+def uloz_vyrez(zdroj, od, do, cil, uloha, vyloucene=(), prechody=()):
     cil = Path(cil)
     if cil.resolve() == Path(zdroj).resolve() or cil.exists():
         raise ValueError('Cílový soubor již existuje. Zvol jiný název: ' + cil.name)
@@ -363,11 +378,13 @@ def uloz_vyrez(zdroj, od, do, cil, uloha, vyloucene=()):
             zacatek, konec = casti[0]
             prikaz = [FFMPEG, '-nostdin', '-v', 'error', '-y', '-ss', f'{zacatek:.3f}',
                       '-i', str(zdroj), '-t', f'{konec - zacatek:.3f}', '-vn', '-map', '0:a:0']
+            if prechody:
+                prikaz += ['-af', filtr_hlasitosti(prechody, zacatek, konec)]
         else:
             # Jedna skladba může mít vynechaný i prostředek. Zbylé části spojíme
             # v jednom průchodu; časy filtrů jsou relativní vůči začátku skladby.
             pocet = len(casti)
-            filtry = [f'[0:a:0]asplit={pocet}' + ''.join(f'[a{i}]' for i in range(pocet))]
+            filtry = [f'[0:a:0]{filtr_hlasitosti(prechody, od, do)},asplit={pocet}' + ''.join(f'[a{i}]' for i in range(pocet))]
             for i, (zacatek, konec) in enumerate(casti):
                 filtry.append(f'[a{i}]atrim=start={zacatek - od:.3f}:end={konec - od:.3f},asetpts=PTS-STARTPTS[v{i}]')
             filtry.append(''.join(f'[v{i}]' for i in range(pocet)) + f'concat=n={pocet}:v=0:a=1[vystup]')

@@ -163,10 +163,13 @@ class NavaznostOkna(unittest.TestCase):
     def setUp(self):
         self.koren = tk.Tk()
         self.koren.withdraw()
-        self.aplikace = HudbaDoAuta(self.koren)
+        self.pamet_slozka = tempfile.TemporaryDirectory()
+        self.aplikace = HudbaDoAuta(self.koren, Path(self.pamet_slozka.name) / 'pamet.json')
+        self.koren.update_idletasks()
 
     def tearDown(self):
         self.aplikace.zavri()
+        self.pamet_slozka.cleanup()
 
     def test_cislovani_se_posouva_s_textem(self):
         self.koren.deiconify()

@@ -1,17 +1,20 @@
-# Ověření vydání 1.0.0
+# Ověření vydání 1.1.0
 
-Datum: 25. listopadu 2026. Platforma: Windows x64, Python 3.14.
+Datum: 26. listopadu 2026. Platforma: Windows x64, Python 3.14.
 
-- Všechny 22 regresní testy prošly v čistém sestavovacím virtuálním prostředí.
-- Zabalený `Hudba_pomocnik.exe --overit-balicek` prošel ze složky `C:\Windows\Temp`.
-- Přibalené FFmpeg vytvořilo syntetický zvuk a exportovalo 2sekundový MP3 z 3sekundového
-  zdroje s vynechaným prostředním intervalem. Dekódovaná délka ověřena s tolerancí 3 ms.
-- SHA-256 originálu se nezměnil.
-- Nativní přehrávač otevřel připravený zvuk a provedl přehrání, pauzu a zastavení.
-- Zabalený hlídač zastavil běžící FFmpeg pomocí Windows Job Object.
-- Zabalené yt-dlp hlásí 2026.11.23, přibalený Node.js v24.11.0.
-- Původní zdrojová verze má samostatné testy pro mikropohyb myši, značky, import,
-  aktualizaci názvů na místě, skryté konzole a ochranu hotových souborů.
+- 28 regresních testů: původní zastavení potomků, přeskočení fronty, skryté konzole,
+  import časů, bezpečné soubory, přesný střih, vynechání, poslech a značky.
+- Nové testy: pravé menu Kopírovat/Vložit, pravé tažení oproti kliknutí,
+  zachování polohy dlouhého seznamu a vrácení přechodu hlasitosti.
+- Restart editoru obnovil nahrávku, texty, složky, kurzor, přiblížení i efekty.
+- Skutečný export sinusového zvuku ověřil RMS amplitudu zeslabení i zesílení,
+  výřez uprostřed přechodu a přechod přes vynechaný interval (tolerance zisku 0,025).
+- SHA-256 zdroje zůstal beze změny.
+- Zabalený pomocník prošel zkouškou --overit-balicek: přesný střih,
+  nativní přehrávání, pauza a zastavení FFmpeg pomocí Windows Job Object.
+- Zabalené okno nastartovalo s testovací pamětí a průběžně ji uložilo.
+- Geometrie byla ověřena programově. Vizuální kontrola nového okna nebyla dokončena,
+  protože služba pro ovládání plochy neodpovídala.
 
-Nejde o test na druhém čistém fyzickém počítači. Při testu přenositelného pomocníka
-nebyl použit systémový Python ani Node.js. Přehrávání vyžaduje dostupné zvukové zařízení.
+Přechody hlasitosti se uplatní při exportu; poslech v editoru přehrává originál.
+Testy nebyly provedeny na druhém čistém fyzickém počítači.

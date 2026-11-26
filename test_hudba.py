@@ -109,7 +109,9 @@ class OvereniHudby(unittest.TestCase):
     def test_preskoceni_a_zastaveni_fronty(self):
         koren = tk.Tk()
         koren.withdraw()
-        aplikace = hudba_okno.HudbaDoAuta(koren)
+        pamet_slozka = tempfile.TemporaryDirectory()
+        self.addCleanup(pamet_slozka.cleanup)
+        aplikace = hudba_okno.HudbaDoAuta(koren, Path(pamet_slozka.name) / 'pamet.json')
         zahajene = []
         def nahrada(polozka, cil, uloha, radek):
             zahajene.append(polozka['id'])

@@ -1,6 +1,7 @@
 """České okno pro výběr stahování a nedestruktivní střih hudby."""
 from pathlib import Path
 import queue
+import json
 import tempfile
 import threading
 import tkinter as tk
@@ -12,6 +13,7 @@ from hudba_zpracovani import (Uloha, Preruseno, nacti_seznam, stahni_polozku,
     uloz_vyrez, importuj_zacatky, sluc_vylouceni, zachovane_useky,
     rozpracovany_radek, zapis_rozpracovany, ocisti_nazev)
 from hudba_prehravac import Prehravac
+from hudba_pamet import cesta_pameti, nacti_pamet, zapis_pamet
 
 class CislovanyText(ScrolledText):
     """Čísla patří k původním řádkům textu a posouvají se společně s nimi."""
@@ -43,9 +45,14 @@ class CislovanyText(ScrolledText):
             radek += 1
 
 class HudbaDoAuta:
-    def __init__(self, hlavni):
+    def __init__(self, hlavni, pamet=None):
         self.hlavni = hlavni
-        hlavni.title('Hudba do auta 1.0.0 – stahování a střih')
+        self.cesta_pameti = Path(pamet) if pamet is not None else cesta_pameti()
+        self.obnovovana_pamet = None
+        self.posledni_slozka = ''
+        self.posledni_zapis = None
+        self.chyba_pameti = False
+        hlavni.title('Hudba do auta 1.1.0 – stahování a střih')
         ikona = Path(__file__).resolve().parent / 'ikona.ico'
         if ikona.exists():
             hlavni.iconbitmap(str(ikona))
@@ -87,7 +94,114 @@ class HudbaDoAuta:
         self.sestav_strih(strih)
         zalozky.bind('<<NotebookTabChanged>>', lambda udalost: self.zkus_automaticky_nacist(pri_prepnuti=True))
         hlavni.protocol('WM_DELETE_WINDOW', self.zavri)
+        self.pridej_textova_menu(hlavni)
+        hlavni.after_idle(self.obnov_pamet)
+        hlavni.after(3000, self.prubezne_uloz)
         hlavni.after(100, self.aktualizuj)
+
+    def pridej_textova_menu(self, prvek):
+        """Pravý klik zachová označený text, místo aby přesouval kurzor."""
+        if isinstance(prvek, (tk.Text, tk.Entry, ttk.Entry)):
+            menu = tk.Menu(prvek, tearoff=False)
+            for popis, udalost in [('Vyjmout', '<<Cut>>'), ('Kopírovat', '<<Copy>>'),
+                                   ('Vložit', '<<Paste>>'), ('Vybrat vše', '<<SelectAll>>')]:
+                menu.add_command(label=popis, command=lambda u=udalost, p=prvek: p.event_generate(u))
+            def otevri(udalost):
+                prvek.focus_set()
+                try:
+                    menu.tk_popup(udalost.x_root, udalost.y_root)
+                finally:
+                    menu.grab_release()
+                return 'break'
+            prvek.bind('<Button-3>', otevri)
+            prvek.textove_menu = menu
+        for potomek in prvek.winfo_children():
+            self.pridej_textova_menu(potomek)
+
+    def stav_editoru(self):
+        if self.obnovovana_pamet is not None:
+            pamet = dict(self.obnovovana_pamet)
+            if not self.bezi:
+                pamet['vyrezy'] = self.vyrezy.get('1.0', 'end-1c')
+            return pamet
+        return dict(zdroj=str(self.zdroj) if self.zdroj else '',
+            vyrezy=self.vyrezy.get('1.0', 'end-1c'), od=self.od.get(), do=self.do.get(),
+            jmeno=self.jmeno.get(), vyloucene=self.vyloucene, prechody=self.prechody,
+            kurzor=self.kurzor, zacatek=self.zacatek, rozsah=self.rozsah,
+            vyber_od=self.vyber_od, vyber_do=self.vyber_do,
+            pohled=self.vyrezy.yview()[0], radek=self.radek_vyrezu)
+
+    def uloz_pamet(self):
+        obsah = dict(editor=self.stav_editoru(), cil=self.cil.get(), cil_strihu=self.cil_strihu.get(),
+            adresa=self.adresa.get(), slozka=self.posledni_slozka,
+            zalozka=self.zalozky.index(self.zalozky.select()), geometrie=self.hlavni.geometry(),
+            posledni=str(self.posledni_stazeny) if self.posledni_stazeny else '')
+        try:
+            if obsah != self.posledni_zapis:
+                zapis_pamet(self.cesta_pameti, obsah)
+                # Kopie zabrání tomu, aby další změna seznamu skryla změnu paměti.
+                self.posledni_zapis = json.loads(json.dumps(obsah))
+            self.chyba_pameti = False
+            return True
+        except (OSError, ValueError) as chyba:
+            if not self.chyba_pameti:
+                self.stav.set('Paměť se nepodařilo uložit: ' + str(chyba))
+            self.chyba_pameti = True
+            return False
+
+    def prubezne_uloz(self):
+        if not self.zavirani:
+            self.uloz_pamet()
+            self.hlavni.after(3000, self.prubezne_uloz)
+
+    def obnov_pamet(self):
+        try:
+            obsah = nacti_pamet(self.cesta_pameti)
+            if not obsah:
+                return
+            self.cil.set(obsah['cil'])
+            self.cil_strihu.set(obsah['cil_strihu'])
+            self.adresa.set(obsah['adresa'])
+            self.posledni_slozka = obsah['slozka']
+            self.zalozky.select(obsah['zalozka'])
+            # Obnovujeme rozměry, ne souřadnice mimo případně odpojený monitor.
+            rozmery = obsah['geometrie'].split('+')[0].split('-')[0]
+            sirka, vyska = map(int, rozmery.split('x'))
+            self.hlavni.geometry(f'{min(sirka, self.hlavni.winfo_screenwidth())}x{min(vyska, self.hlavni.winfo_screenheight()-80)}')
+            posledni = obsah.get('posledni')
+            if posledni and Path(posledni).is_file():
+                self.posledni_stazeny = self.automaticky_reseny = Path(posledni)
+                self.posledni_text.set('Poslední dokončené: ' + Path(posledni).name)
+            editor = obsah['editor']
+            if editor.get('zdroj'):
+                self.obnovovana_pamet = editor
+                if Path(editor['zdroj']).is_file():
+                    self.nacti_zvuk(Path(editor['zdroj']), obnoveni=True)
+                else:
+                    # Nic nezahodíme ani při odpojeném přenosném disku.
+                    self.vyrezy.insert('1.0', editor['vyrezy'])
+                    self.stav.set('Poslední nahrávka není dostupná: ' + editor['zdroj'])
+        except (OSError, ValueError, KeyError, TypeError, tk.TclError) as chyba:
+            self.stav.set('Paměť nelze obnovit: ' + str(chyba))
+            # Vadný soubor zachováme pro případnou ruční obnovu.
+            if self.cesta_pameti.exists():
+                self.cesta_pameti.replace(self.cesta_pameti.with_suffix('.poskozena.json'))
+
+    def obnov_editor(self, pamet):
+        self.vyrezy.delete('1.0', 'end')
+        self.vyrezy.insert('1.0', pamet['vyrezy'])
+        self.od.set(pamet['od'])
+        self.do.set(pamet['do'])
+        self.jmeno.set(pamet['jmeno'])
+        self.vyloucene = pamet['vyloucene']
+        self.prechody = pamet.get('prechody', [])
+        self.rozsah = min(self.delka, max(.1, pamet['rozsah']))
+        self.zacatek = max(0, min(self.delka-self.rozsah, pamet['zacatek']))
+        self.vyber_od, self.vyber_do = pamet['vyber_od'], pamet['vyber_do']
+        self.radek_vyrezu = pamet['radek']
+        self.nastav_kurzor(pamet['kurzor'])
+        self.obnov_seznam_vylouceni()
+        self.vyrezy.after_idle(lambda: self.vyrezy.yview_moveto(pamet['pohled']))
 
     # Tk používá pouze hlavní vlákno; pracovní vlákna posílají události do fronty.
     def oznam(self, druh, hodnota):
@@ -142,12 +256,21 @@ class HudbaDoAuta:
 
     def zavri(self):
         # Křížek zastaví práci a počká na úklid; nezanechá stahovač na pozadí.
+        if not self.zavirani and not self.uloz_pamet():
+            if not messagebox.askyesno('Paměť se neuložila', 'Rozpracovanou práci se nepodařilo uložit. Přesto zavřít program?'):
+                return
         self.zavirani = True
         self.zastav()
         if not self.bezi:
-            self.prehravac.zavri()
-            self.docasne.cleanup()
-            self.hlavni.destroy()
+            self.uklid_okno()
+
+    def uklid_okno(self):
+        # Zrušíme časovače ještě před zničením Tk, včetně průběžné paměti.
+        for identifikator in self.hlavni.tk.call('after', 'info'):
+            self.hlavni.after_cancel(identifikator)
+        self.prehravac.zavri()
+        self.docasne.cleanup()
+        self.hlavni.destroy()
 
     def aktualizuj(self):
         while not self.zpravy.empty():
@@ -186,9 +309,7 @@ class HudbaDoAuta:
                 self.preskocit.config(state='disabled')
                 self.stav.set(hodnota)
         if self.zavirani and not self.bezi:
-            self.prehravac.zavri()
-            self.docasne.cleanup()
-            self.hlavni.destroy()
+            self.uklid_okno()
         else:
             self.obnov_poslech()
             self.zkus_automaticky_nacist()
@@ -278,13 +399,14 @@ class HudbaDoAuta:
         self.kurzor = 0
         self.vyber_od = self.vyber_do = None
         self.vyloucene = []
+        self.prechody = []
         self.radek_vyrezu = None
         self.pozice_text = tk.StringVar(value='00:00:000 / 00:00:000')
         self.posledni_text = tk.StringVar(value='Po stažení se zde při přepnutí otevře poslední dokončené MP3.')
         self.zdroj_text = tk.StringVar(value='Není otevřená žádná nahrávka.')
         self.od, self.do = tk.StringVar(value='00:00:000'), tk.StringVar(value='00:00:000')
         self.jmeno = tk.StringVar(value='Skladba 01')
-        self.cil_strihu = tk.StringVar(value=str(Path.home() / 'Music'))
+        self.cil_strihu = tk.StringVar()
         radek = ttk.Frame(ramec)
         radek.pack(fill='x', pady=4)
         ttk.Button(radek, text='Otevřít MP3 / nahrávku…', command=self.otevri_zvuk).pack(side='left')
@@ -299,20 +421,37 @@ class HudbaDoAuta:
         self.platno.bind('<Configure>', lambda udalost: self.kresli())
         self.platno.bind('<Button-1>', self.zacni_vyber)
         self.platno.bind('<B1-Motion>', self.tahni_vyber)
-        self.platno.bind('<Button-3>', self.nastav_konec)
+        self.platno.bind('<Button-3>', self.zacni_posun)
+        self.platno.bind('<B3-Motion>', self.tahni_posun)
+        self.platno.bind('<ButtonRelease-3>', self.dokonci_posun)
         self.platno.bind('<MouseWheel>', self.kolecko)
         self.posuvnik = ttk.Scrollbar(ramec, orient='horizontal', command=self.posun)
         self.posuvnik.pack(fill='x')
         radek = ttk.Frame(ramec)
         radek.pack(fill='x', pady=(4, 2))
-        for text, prikaz in [('Zvětšit +', lambda: self.pribliz(0.5)), ('Zmenšit −', lambda: self.pribliz(2)), ('Zvětšit výběr', self.pribliz_vyber), ('Celá nahrávka', self.cely_prubeh)]:
-            ttk.Button(radek, text=text, command=prikaz).pack(side='left', padx=(0, 5))
-        ttk.Button(radek, text='−5 s', command=lambda: self.skok(-5)).pack(side='left', padx=(24, 0))
+        nabidka = ttk.Menubutton(radek, text='Zobrazení ▾', width=12)
+        menu = tk.Menu(nabidka, tearoff=False)
+        for text, prikaz in [('Zvětšit +', lambda: self.pribliz(.5)), ('Zmenšit −', lambda: self.pribliz(2)), ('Zvětšit výběr', self.pribliz_vyber), ('Celá nahrávka', self.cely_prubeh)]:
+            menu.add_command(label=text, command=prikaz)
+        nabidka.configure(menu=menu)
+        nabidka.pack(side='left', padx=(0, 6))
+        ttk.Button(radek, text='−5 s', width=6, command=lambda: self.skok(-5)).pack(side='left')
         self.tlacitko_prehrat = ttk.Button(radek, text='▶ Přehrát', command=self.prehraj_pauza)
-        self.tlacitko_prehrat.pack(side='left', padx=5)
-        ttk.Button(radek, text='■ Zastavit poslech', command=self.zastav_poslech).pack(side='left')
-        ttk.Button(radek, text='+5 s', command=lambda: self.skok(5)).pack(side='left', padx=5)
-        ttk.Button(radek, text='Kurzor na OD', command=self.kurzor_na_od).pack(side='left', padx=5)
+        self.tlacitko_prehrat.pack(side='left', padx=2)
+        ttk.Button(radek, text='+5 s', width=6, command=lambda: self.skok(5)).pack(side='left', padx=(0, 8))
+        ttk.Button(radek, text='⊢ Začátek', width=10, command=lambda: self.uloz_znacku(True)).pack(side='left', padx=2)
+        ttk.Button(radek, text='⊣ Konec', width=9, command=lambda: self.uloz_znacku(False)).pack(side='left', padx=2)
+        ttk.Button(radek, text='× Značky', width=9, command=self.smaz_znacky).pack(side='left', padx=2)
+        ttk.Button(radek, text='Přidat výřez ↓', command=self.pridej_vyrez).pack(side='left', padx=(8, 0))
+        # Úpravy celé nahrávky mají jeden nízký řádek a lze je vrátit.
+        radek = ttk.Frame(ramec)
+        radek.pack(fill='x', pady=2)
+        ttk.Button(radek, text='Vynechat úsek', command=self.vylouc_vyber).pack(side='left')
+        ttk.Button(radek, text='◢ Hlasitost ◣', command=self.pridej_prechod).pack(side='left', padx=4)
+        self.seznam_vylouceni = tk.Listbox(radek, height=1, width=27, exportselection=False)
+        self.seznam_vylouceni.pack(side='left', padx=4)
+        ttk.Button(radek, text='↶ Vrátit vybrané', command=self.obnov_vylouceni).pack(side='left', padx=2)
+        ttk.Button(radek, text='Vrátit vše', command=self.obnov_vsechna_vylouceni).pack(side='left', padx=2)
         radek = ttk.Frame(ramec)
         radek.pack(fill='x', pady=5)
         for popis, promenna in [('OD', self.od), ('DO', self.do)]:
@@ -323,22 +462,6 @@ class HudbaDoAuta:
             vstup.bind('<FocusOut>', lambda udalost: self.kresli())
         ttk.Label(radek, text='min:sek:ms     Název:').pack(side='left', padx=5)
         ttk.Entry(radek, textvariable=self.jmeno).pack(side='left', fill='x', expand=True)
-        radek = ttk.Frame(ramec)
-        radek.pack(fill='x', pady=5)
-        ttk.Button(radek, text='Vynechat označený úsek', command=self.vylouc_vyber).pack(side='left')
-        ttk.Button(radek, text='Upravit řádek výřezu', command=self.uprav_radek).pack(side='left', padx=5)
-        ttk.Button(radek, text='⊢ Začátek', width=9, command=lambda: self.uloz_znacku(True)).pack(side='left', padx=(12, 2))
-        ttk.Button(radek, text='⊣ Konec', width=8, command=lambda: self.uloz_znacku(False)).pack(side='left', padx=2)
-        ttk.Button(radek, text='× Značky', width=9, command=self.smaz_znacky).pack(side='left', padx=2)
-        ttk.Button(radek, text='Uložit tento úsek', command=self.uloz_jeden).pack(side='right')
-        ttk.Button(radek, text='Přidat výřez do seznamu ↓', command=self.pridej_vyrez).pack(side='right', padx=5)
-        radek = ttk.Frame(ramec)
-        radek.pack(fill='x', pady=3)
-        ttk.Label(radek, text='Vynechat při exportu\n(červeně ve stopě):').pack(side='left', padx=(0, 8))
-        self.seznam_vylouceni = tk.Listbox(radek, height=2, exportselection=False)
-        self.seznam_vylouceni.pack(side='left', fill='x', expand=True)
-        ttk.Button(radek, text='Obnovit vybraný úsek', command=self.obnov_vylouceni).pack(side='left', padx=5)
-        ttk.Button(radek, text='Obnovit vše', command=self.obnov_vsechna_vylouceni).pack(side='left')
         radek = ttk.Frame(ramec)
         radek.pack(fill='x', pady=(6, 3))
         ttk.Button(radek, text='Vložit časy z popisu videa…', command=self.import_z_popisu).pack(side='left')
@@ -357,16 +480,18 @@ class HudbaDoAuta:
         if self.bezi:
             messagebox.showinfo('Probíhá operace', 'Nejprve dokonči nebo zastav aktuální operaci.')
             return
-        cesta = filedialog.askopenfilename(initialdir=self.cil.get(), filetypes=[('Zvuk a video', '*.mp3 *.wav *.flac *.m4a *.ogg *.opus *.mp4 *.webm'), ('Všechny soubory', '*.*')])
+        cesta = filedialog.askopenfilename(initialdir=self.posledni_slozka or self.cil.get(), filetypes=[('Zvuk a video', '*.mp3 *.wav *.flac *.m4a *.ogg *.opus *.mp4 *.webm'), ('Všechny soubory', '*.*')])
         if cesta:
             self.nacti_zvuk(Path(cesta))
 
-    def nacti_zvuk(self, cesta):
+    def nacti_zvuk(self, cesta, obnoveni=False):
         if self.bezi:
             return False
-        if self.ma_upravy() and not messagebox.askyesno('Nahradit rozpracovanou nahrávku?',
+        if not obnoveni and (self.ma_upravy() or self.obnovovana_pamet) and not messagebox.askyesno('Nahradit rozpracovanou nahrávku?',
                 f'Otevřít {Path(cesta).name}?\nRozepsané výřezy a označené vynechání se tím zahodí. Původní soubory se nezmění.'):
             return False
+        if not obnoveni:
+            self.obnovovana_pamet = None
         self.zastav_poslech()
         self.automaticky_reseny = self.posledni_stazeny
         wav = Path(self.docasne.name) / (uuid.uuid4().hex + '.wav')
@@ -404,14 +529,20 @@ class HudbaDoAuta:
         self.vyrezy.delete('1.0', 'end')
         self.radek_vyrezu = None
         self.vyloucene = []
+        self.prechody = []
         self.obnov_seznam_vylouceni()
-        self.cil_strihu.set(str(zdroj.parent / 'Vystrizene_skladby'))
+        self.posledni_slozka = str(zdroj.parent)
+        if not self.cil_strihu.get():
+            self.cil_strihu.set(str(zdroj.parent))
         self.zacatek, self.rozsah, self.kurzor = 0, delka, 0
         self.vyber_od = self.vyber_do = None
+        if self.obnovovana_pamet is not None:
+            pamet, self.obnovovana_pamet = self.obnovovana_pamet, None
+            self.obnov_editor(pamet)
         self.kresli()
 
     def ma_upravy(self):
-        return bool(self.zdroj and (self.vyrezy.get('1.0', 'end').strip() or self.vyloucene
+        return bool(self.zdroj and (self.vyrezy.get('1.0', 'end').strip() or self.vyloucene or self.prechody
             or self.od.get() != '00:00:000' or self.do.get() != zapis_cas(self.delka)
             or self.jmeno.get() != 'Skladba 01'))
 
@@ -459,13 +590,29 @@ class HudbaDoAuta:
     def tahni_vyber(self, udalost):
         if self.zdroj and abs(udalost.x - self.kotva_x) >= 5:
             konec = self.cas_na_x(udalost.x)
-            self.vyber_od, self.vyber_do = sorted((self.kotva, konec))
+            self.vyber_od, self.vyber_do = self.kotva, konec
             self.kresli()
 
     def nastav_konec(self, udalost):
         if self.zdroj:
             self.vyber_do = self.cas_na_x(udalost.x)
             self.kresli()
+
+    def zacni_posun(self, udalost):
+        self.pravy_x = udalost.x
+        self.pravy_zacatek = self.zacatek
+        self.pravy_tah = False
+
+    def tahni_posun(self, udalost):
+        if self.zdroj and (self.pravy_tah or abs(udalost.x - self.pravy_x) >= 5):
+            self.pravy_tah = True
+            posun = (self.pravy_x - udalost.x) * self.rozsah / max(1, self.platno.winfo_width())
+            self.zacatek = max(0, min(self.delka - self.rozsah, self.pravy_zacatek + posun))
+            self.kresli()
+
+    def dokonci_posun(self, udalost):
+        if not self.pravy_tah:
+            self.nastav_konec(udalost)
 
     def uloz_znacku(self, zacatek):
         # Časy výřezu mění pouze tato tlačítka nebo výslovná editace polí.
@@ -525,6 +672,10 @@ class HudbaDoAuta:
         for i in range(8):
             x = i * sirka / 8
             self.platno.create_text(x + 3, vyska - 12, anchor='w', text=zapis_cas(self.zacatek + i / 8 * self.rozsah), fill='#e1eaf0')
+        for plna, nula in self.prechody:
+            x_plna = (plna-self.zacatek)/self.rozsah*sirka
+            x_nula = (nula-self.zacatek)/self.rozsah*sirka
+            self.platno.create_line(x_plna, 24, x_nula, vyska-25, fill='#ffdc70', width=3)
         self.posuvnik.set(self.zacatek / self.delka, min(1, (self.zacatek + self.rozsah) / self.delka))
         for poradi, radek in enumerate(self.vyrezy.get('1.0', 'end').splitlines(), 1):
             try:
@@ -670,17 +821,42 @@ class HudbaDoAuta:
     def obnov_seznam_vylouceni(self):
         self.seznam_vylouceni.delete(0, 'end')
         for od, do in self.vyloucene:
-            self.seznam_vylouceni.insert('end', f'{zapis_cas(od)} – {zapis_cas(do)}')
+            self.seznam_vylouceni.insert('end', f'Vynechat: {zapis_cas(od)} – {zapis_cas(do)}')
+        for plna, nula in self.prechody:
+            self.seznam_vylouceni.insert('end', f'Hlasitost 100 → 0 %: {zapis_cas(plna)} → {zapis_cas(nula)}')
+        if self.seznam_vylouceni.size():
+            self.seznam_vylouceni.selection_set('end')
+            self.seznam_vylouceni.see('end')
+
+    def pridej_prechod(self):
+        try:
+            if self.vyber_od is None or self.vyber_do is None:
+                raise ValueError('Levým klikem označ plnou hlasitost, pravým nulovou. Značky OD/DO se nepoužijí.')
+            od, do = sorted((self.vyber_od, self.vyber_do))
+            over_usek(od, do, self.delka)
+            # Nové označení nahradí překrývající se přechod, nesčítá útlumy.
+            self.prechody = [(a, b) for a, b in self.prechody if max(a, b) <= od or min(a, b) >= do]
+            self.prechody.append((self.vyber_od, self.vyber_do))
+            self.obnov_seznam_vylouceni()
+            self.kresli()
+            self.stav.set('Přechod hlasitosti označen žlutě; použije se při exportu. Originál se nemění.')
+        except ValueError as chyba:
+            messagebox.showinfo('Hlasitost úseku', str(chyba))
 
     def obnov_vylouceni(self):
         vybrane = self.seznam_vylouceni.curselection()
         if vybrane:
-            del self.vyloucene[vybrane[0]]
+            poradi = vybrane[0]
+            if poradi < len(self.vyloucene):
+                del self.vyloucene[poradi]
+            else:
+                del self.prechody[poradi-len(self.vyloucene)]
             self.obnov_seznam_vylouceni()
             self.kresli()
 
     def obnov_vsechna_vylouceni(self):
         self.vyloucene = []
+        self.prechody = []
         self.obnov_seznam_vylouceni()
         self.kresli()
 
@@ -716,6 +892,7 @@ class HudbaDoAuta:
         ttk.Label(dialog, text='Vlož zkopírovaný seznam. Přijímám 1:25-Název, [00:02:03] - Název i časové odkazy.', wraplength=810).pack(anchor='w', padx=12, pady=(12, 4))
         ttk.Label(dialog, text='Zde jsou časy min:sek nebo hod:min:sek. Konec = další začátek; poslední konec = délka nahrávky.').pack(anchor='w', padx=12)
         text = CislovanyText(dialog, height=12, wrap='none', undo=True)
+        self.pridej_textova_menu(text)
         def pouzij(pouze_nazvy=False):
             try:
                 if self.pouzij_import(text.get('1.0', 'end'), pouze_nazvy):
@@ -791,12 +968,19 @@ class HudbaDoAuta:
             radky[misto] = novy
         else:
             radky.insert(misto, novy)
+        # Měníme pouze příslušný řádek; zbytek textu i pohled zůstane na místě.
+        pohled = self.vyrezy.yview()[0]
         self.vyrezy.edit_separator()
-        self.vyrezy.delete('1.0', 'end')
-        self.vyrezy.insert('1.0', '\n'.join(radky))
+        if shody:
+            self.vyrezy.delete(f'{misto+1}.0', f'{misto+1}.end')
+            self.vyrezy.insert(f'{misto+1}.0', novy)
+        elif misto < len(radky):
+            self.vyrezy.insert(f'{misto+1}.0', novy + '\n')
+        else:
+            self.vyrezy.insert('end-1c', ('\n' if self.vyrezy.get('1.0', 'end-1c') else '') + novy)
         self.vyrezy.edit_separator()
         self.radek_vyrezu = misto + 1
-        self.vyrezy.see(f'{misto+1}.0')
+        self.vyrezy.yview_moveto(pohled)
         self.jmeno.set(jmeno[:-4])
         self.kresli()
         return od, do, jmeno
@@ -820,6 +1004,7 @@ class HudbaDoAuta:
             raise ValueError('Vyber cílovou složku pro výřezy.')
         cil, zdroj = Path(self.cil_strihu.get()).resolve(), self.zdroj
         vyloucene = list(self.vyloucene)
+        prechody = list(self.prechody)
         for od, do, jmeno in vyrezy:
             if (cil / jmeno).exists() or (cil / jmeno).resolve() == zdroj.resolve():
                 raise ValueError('Soubor už existuje, zvol jiný název: ' + jmeno)
@@ -829,7 +1014,7 @@ class HudbaDoAuta:
         def prace():
             for poradi, (od, do, jmeno) in enumerate(vyrezy, 1):
                 self.oznam('stav', f'Ukládám výřez {poradi}/{len(vyrezy)}: {jmeno}')
-                uloz_vyrez(zdroj, od, do, cil / jmeno, self.nova_uloha(), vyloucene)
+                uloz_vyrez(zdroj, od, do, cil / jmeno, self.nova_uloha(), vyloucene, prechody)
             return f'Uloženo {len(vyrezy)} výřezů do {cil}. Původní nahrávka zůstala zachovaná.'
         self.spust_praci('strih', prace)
 

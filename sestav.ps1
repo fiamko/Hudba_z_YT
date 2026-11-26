@@ -13,7 +13,7 @@ Copy-Item -LiteralPath 'README.md','CHANGELOG.md','TRETI_STRANY.md','OVERENI.md'
 & $python priprav_licence.py
 if ($LASTEXITCODE) { throw 'Příprava licencí selhala.' }
 New-Item -ItemType Directory -Path 'vydani' -Force | Out-Null
-Compress-Archive -LiteralPath $cil -DestinationPath 'vydani\Hudba_do_auta-1.0.0-windows-x64.zip' -Force
-Get-FileHash -LiteralPath 'vydani\Hudba_do_auta-1.0.0-windows-x64.zip' -Algorithm SHA256 |
-    ForEach-Object { "$($_.Hash.ToLower())  Hudba_do_auta-1.0.0-windows-x64.zip" } |
+Compress-Archive -LiteralPath $cil -DestinationPath 'vydani\Hudba_do_auta-1.1.0-windows-x64.zip' -Force
+Get-FileHash -LiteralPath 'vydani\Hudba_do_auta-1.1.0-windows-x64.zip' -Algorithm SHA256 |
+    ForEach-Object { "$($_.Hash.ToLower())  Hudba_do_auta-1.1.0-windows-x64.zip" } |
     Set-Content -LiteralPath 'vydani\SHA256SUMS.txt' -Encoding utf8
